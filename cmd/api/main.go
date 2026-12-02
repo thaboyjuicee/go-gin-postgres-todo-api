@@ -12,8 +12,9 @@ import (
 func main() {
 	var cfg *config.Config
 	var err error
-
 	cfg, err = config.Load()
+
+	// migrate create -ext sql -dir migrations create_todos_table
 
 	if err != nil {
 		log.Fatal("Unable to load configuration:", err)
