@@ -31,3 +31,16 @@ func CreateTodoHandler(pool *pgxpool.Pool) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{"data": todo})
 	}
 }
+
+func GetAllTodosHandler(pool *pgxpool.Pool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		todos, err := repository.GetAllTodos(pool)
+
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get todos"})
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{"data": todos})
+	}
+}
