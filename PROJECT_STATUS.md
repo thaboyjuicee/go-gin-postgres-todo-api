@@ -2,22 +2,22 @@
 
 ## Purpose
 
-This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The project can create and list Todos through HTTP, but it does not yet provide the full set of Todo CRUD endpoints.
+This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The project can create, list, and retrieve one Todo through HTTP, but update and delete operations are not implemented.
 
 ## Current status
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
-- It has a `GET /` status route, a `POST /todos` create route, and a `GET /todos` list route.
+- It has a `GET /` status route, a `POST /todos` create route, a `GET /todos` list route, and a `GET /todos/:id` detail route.
 - The `todos` table migration is applied to the `todo_api` database. At the last status check, the database reported migration version `20261130122025` as clean, and the `todos` table existed.
 - `POST /todos` accepts JSON, inserts a Todo row, and returns the inserted Todo.
 - `GET /todos` reads all Todo rows from PostgreSQL, ordered newest first, and returns them as JSON.
-- Getting one Todo by ID, updating Todos, and deleting Todos are not implemented.
+- Updating and deleting Todos are not implemented.
 
 ## Implemented code
 
 ### `cmd/api/main.go`
 
-This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers `GET /`, `POST /todos`, and `GET /todos`, and starts the HTTP server on the configured port.
+This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers `GET /`, `POST /todos`, `GET /todos`, and `GET /todos/:id`, and starts the HTTP server on the configured port.
 
 The root handler returns JSON with a message, a success status, and `database: connected`. The database connection is checked during startup; the root handler does not query PostgreSQL for every request. The Todo handler receives the connection pool so it can access the database. `router.Run()` currently has its returned error ignored, so a server startup or runtime error is not handled by the application.
 
@@ -41,11 +41,15 @@ The `models.Todo` struct represents a row from the `todos` table. It has fields 
 
 `repository.GetAllTodos()` also uses a five-second context timeout. It selects the Todo columns, sorts by `created_at DESC` (newest first), scans each row into a `models.Todo`, and checks for errors while iterating through the result rows. It returns an empty slice when there are no records.
 
+`repository.GetTodoByID()` uses a parameterized query to select one Todo by its ID. It scans the result into a `models.Todo`; if the ID does not exist, PostgreSQL's no-row result is returned to the handler for a 404 response.
+
 ### `internal/handlers/todo_handler.go`
 
 `CreateTodoInput` defines the accepted JSON fields: a required title and an optional completion value. `CreateTodoHandler()` binds and validates the request body, calls the repository, returns HTTP 400 if binding or required-field validation fails, and returns HTTP 500 if the database insert fails. On success, it returns the Todo inside a `data` object with HTTP 200. HTTP 201 is the usual response for a successful resource creation and is a small improvement to make.
 
 `GetAllTodosHandler()` calls `repository.GetAllTodos()`. It returns HTTP 500 if the query fails; otherwise, it returns the Todo slice inside a `data` object with HTTP 200.
+
+`GetTodoByIDHandler()` reads the `id` path parameter and converts it to an integer. A value that cannot be parsed returns HTTP 400. A missing row returns HTTP 404, while a successful lookup returns the Todo with HTTP 200. **Review note:** the unexpected database-error branch sends HTTP 500 but does not return afterward, so the handler may continue and attempt to send a second HTTP 200 response. Add a `return` after sending the 500 response.
 
 ### Database migrations
 
@@ -90,9 +94,17 @@ flowchart LR
     Database --> ListRepository
     ListRepository --> ListHandler
     ListHandler --> ListResponse[Return Todo list JSON]
+    Client --> Detail[GET /todos/:id]
+    Router --> Detail
+    Detail --> DetailHandler[Parse ID and get Todo]
+    DetailHandler --> DetailRepository[Select Todo by ID]
+    DetailRepository --> Database
+    Database --> DetailRepository
+    DetailRepository --> DetailHandler
+    DetailHandler --> DetailResponse[Return Todo or error]
 ```
 
-The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. `POST /todos` binds JSON input, inserts a row through the repository, and returns the inserted Todo. `GET /todos` selects all rows through the repository and returns them, sorted newest first.
+The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. `POST /todos` binds JSON input, inserts a row through the repository, and returns the inserted Todo. `GET /todos` selects all rows through the repository and returns them, sorted newest first. `GET /todos/:id` parses the path ID, selects one row, and returns it or an error response.
 
 ## Local configuration
 
@@ -109,7 +121,8 @@ When a password is embedded in the URL, reserved URL characters must be percent-
 ## Not implemented yet
 
 - Correct, separate JSON and database tags on the Todo model.
-- Todo routes and repository functions for getting one record by ID, updating records, and deleting records.
+- Todo routes and repository functions for updating and deleting records.
+- Return immediately after sending an unexpected database error from `GetTodoByIDHandler()`.
 - Validation for whitespace-only titles and consistent API error responses.
 - HTTP 201 for successful Todo creation.
 - Configuration validation and error handling for `router.Run()`.
@@ -120,8 +133,9 @@ The `internal/middleware` directory currently has no source files. Authenticatio
 
 ## Suggested next steps
 
-1. Correct the Todo struct tags and inspect the JSON returned by both Todo endpoints.
-2. Return HTTP 201 for successful creation and decide how to validate whitespace-only titles.
-3. Add get-by-ID, update, and delete repository operations and handlers.
-4. Validate configuration, handle server errors, and add tests as each layer is introduced.
-5. Add authentication after the Todo flow works end to end.
+1. Add the missing `return` after the 500 response in `GetTodoByIDHandler()`.
+2. Correct the Todo struct tags and inspect JSON returned by the Todo endpoints.
+3. Return HTTP 201 for successful creation and decide how to validate whitespace-only titles.
+4. Add update and delete repository operations and handlers.
+5. Validate configuration, handle server errors, and add tests as each layer is introduced.
+6. Add authentication after the Todo flow works end to end.

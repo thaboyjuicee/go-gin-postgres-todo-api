@@ -44,6 +44,7 @@ func main() {
 
 	router.POST("/todos", handlers.CreateTodoHandler(pool))
 	router.GET("/todos",handlers.GetAllTodosHandler(pool))
+	router.GET("/todos/:id", handlers.GetTodoByIDHandler(pool))
 
 	router.Run(":" + cfg.Port)
 }
