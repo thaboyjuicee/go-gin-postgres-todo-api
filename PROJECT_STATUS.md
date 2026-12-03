@@ -8,7 +8,8 @@ This document describes what is implemented in the Go, Gin, and PostgreSQL Todo 
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
 - It has a `GET /` status route, a `POST /todos` create route, a `GET /todos` list route, a `GET /todos/:id` detail route, a `PUT /todos/:id` update route, and a `DELETE /todos/:id` delete route.
-- The `todos` table migration is applied to the `todo_api` database. At the last status check, the database reported migration version `20261130122025` as clean, and the `todos` table existed.
+- Migrations now use six-digit sequential versions: `000001` creates `todos`, and `000002` creates `users`.
+- At the latest database check, the migration CLI reported version `2`; both the `todos` and `users` tables existed in the `todo_api` database.
 - `POST /todos` accepts JSON, inserts a Todo row, and returns the inserted Todo.
 - `GET /todos` reads all Todo rows from PostgreSQL, ordered newest first, and returns them as JSON.
 - `GET /todos/:id` retrieves one Todo by ID; `PUT /todos/:id` updates its title and/or completion state.
@@ -62,11 +63,16 @@ The `models.Todo` struct represents a row from the `todos` table. It has fields 
 
 ### Database migrations
 
-`migrations/20261130122025_create_todos_api_table.up.sql` creates the `todos` table with an ID, title, completion flag, and creation and update timestamps. The matching down migration contains `DROP TABLE IF EXISTS todos;`; rolling it back removes the table and its rows.
+The project now uses sequential migration filenames instead of timestamp versions:
+
+- `migrations/000001_create_todos_api_table.up.sql` creates the `todos` table with an ID, title, completion flag, and creation and update timestamps. Its down migration drops `todos`.
+- `migrations/000002_create_users_api_table.up.sql` creates the `users` table with a UUID ID, unique email, password field, and timestamps. It also creates an index on email. Its down migration drops `users`.
+
+Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table is database groundwork only; registration, login, password hashing, and authentication routes are not implemented.
 
 ### `scripts/migrate.ps1`
 
-This PowerShell helper loads settings from `.env` and runs the `migrate` CLI for `up`, `down`, `create`, and `force` commands. It currently reads `.env` and refers to `migrations` relative to the shell's current directory, so run it from the API project directory. It does not currently provide a `version` command or validate the migration CLI's exit status.
+This PowerShell helper loads settings from `.env` and runs the `migrate` CLI for `up`, `down`, `create`, and `force` commands. The create command uses `-seq`, matching the project's sequential migration filenames. It currently reads `.env` and refers to `migrations` relative to the shell's current directory, so run it from the API project directory. It does not currently provide a `version` command or validate the migration CLI's exit status.
 
 ### `.air.toml`
 

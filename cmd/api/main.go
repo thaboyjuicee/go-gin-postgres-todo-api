@@ -15,7 +15,7 @@ func main() {
 	var err error
 	cfg, err = config.Load()
 
-	// migrate create -ext sql -dir migrations create_todos_table
+	// migrate create -ext sql -dir migrations -seq create_todos_table
 
 	if err != nil {
 		log.Fatal("Unable to load configuration:", err)
