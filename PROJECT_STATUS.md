@@ -2,12 +2,12 @@
 
 ## Purpose
 
-This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The project has create, list, retrieve, update, and delete endpoint code. Some error-handling issues remain, including in the new delete path.
+This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration, and login; JWT validation middleware and protected routes remain to be built.
 
 ## Current status
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
-- It has a `GET /` status route, Todo create/list/detail/update/delete routes, and a `POST /auth/register` user registration route.
+- It has a `GET /` status route, Todo create/list/detail/update/delete routes, and `POST /auth/register` and `POST /auth/login` authentication routes.
 - Migrations now use six-digit sequential versions: `000001` creates `todos`, and `000002` creates `users`.
 - At the latest database check, the migration CLI reported version `2`; both the `todos` and `users` tables existed in the `todo_api` database.
 - `POST /todos` accepts JSON, inserts a Todo row, and returns the inserted Todo.
@@ -15,20 +15,21 @@ This document describes what is implemented in the Go, Gin, and PostgreSQL Todo 
 - `GET /todos/:id` retrieves one Todo by ID; `PUT /todos/:id` updates its title and/or completion state.
 - `DELETE /todos/:id` calls PostgreSQL to remove the matching Todo. Its current not-found error handling needs correction; see the review notes below.
 - `POST /auth/register` validates a password, hashes it with bcrypt, inserts the new user, and returns the created user without its password hash.
+- `POST /auth/login` looks up a user by email, verifies the submitted password with bcrypt, and returns a signed JWT on success.
 
 ## Implemented code
 
 ### `cmd/api/main.go`
 
-This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, and `POST /auth/register`, and starts the HTTP server on the configured port.
+This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, `POST /auth/register`, and `POST /auth/login`, and starts the HTTP server on the configured port.
 
 The root handler returns JSON with a message, a success status, and `database: connected`. The database connection is checked during startup; the root handler does not query PostgreSQL for every request. The Todo handler receives the connection pool so it can access the database. `router.Run()` currently has its returned error ignored, so a server startup or runtime error is not handled by the application.
 
 ### `internal/config/config.go`
 
-`Config` holds `DatabaseURL` and `Port`, read from the `DATABASE_URL` and `PORT` environment variables. `config.Load()` uses `godotenv.Load()` to load values from a local `.env` file. If loading `.env` fails, it logs a warning and continues with environment variables already set in the process.
+`Config` holds `DatabaseURL`, `Port`, and `JWTSecret`, read from the `DATABASE_URL`, `PORT`, and `JWT_SECRET` environment variables. `config.Load()` uses `godotenv.Load()` to load values from a local `.env` file. If loading `.env` fails, it logs a warning and continues with environment variables already set in the process.
 
-The function currently returns a config without checking whether either setting is empty or valid. A missing or malformed database URL will fail later during connection setup. An empty or invalid port can prevent the server from starting correctly.
+The function currently returns a config without checking whether settings are empty or valid. A missing or malformed database URL will fail later during connection setup. An empty or invalid port can prevent the server from starting correctly. A missing `JWT_SECRET` is not rejected, although login uses it to sign tokens.
 
 ### `internal/database/postgres.go`
 
@@ -70,7 +71,9 @@ The `models.User` struct represents a user record with a string UUID, email, pas
 
 ### `internal/handlers/user_handler.go`
 
-`CreateUserHandler()` serves `POST /auth/register`. It binds a JSON email and password, rejects passwords shorter than six characters, hashes accepted passwords with bcrypt, and calls `repository.CreateUser()`. It returns HTTP 201 with the created user; the model excludes the password hash from JSON. It currently detects duplicate emails by searching the database error message and returns HTTP 400. Email format validation and login are not implemented.
+`CreateUserHandler()` serves `POST /auth/register`. It binds a JSON email and password, rejects passwords shorter than six characters, hashes accepted passwords with bcrypt, and calls `repository.CreateUser()`. It returns HTTP 201 with the created user; the model excludes the password hash from JSON. It currently detects duplicate emails by searching the database error message and returns HTTP 400. Email format validation is not implemented.
+
+`LoginHandler()` serves `POST /auth/login`. It looks up the user by email and compares the submitted password with the stored bcrypt hash. It returns the same HTTP 401 response for an unknown email or incorrect password. On success, it signs an HS256 JWT containing `user_id`, `email`, and an expiration 24 hours in the future, then returns the token as JSON. The token is issued but is not yet validated by middleware on requests.
 
 ### Database migrations
 
@@ -79,7 +82,7 @@ The project now uses sequential migration filenames instead of timestamp version
 - `migrations/000001_create_todos_api_table.up.sql` creates the `todos` table with an ID, title, completion flag, and creation and update timestamps. Its down migration drops `todos`.
 - `migrations/000002_create_users_api_table.up.sql` creates the `users` table with a UUID ID, unique email, password field, and timestamps. It also creates an index on email. Its down migration drops `users`.
 
-Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table is used by registration. Login, password verification, token creation, and protected routes are not implemented.
+Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table supports registration and login.
 
 ### `scripts/migrate.ps1`
 
@@ -153,18 +156,25 @@ flowchart LR
     UserDatabase --> UserRepository
     UserRepository --> RegisterHandler
     RegisterHandler --> RegisterResponse[Return user without password hash]
+    Client --> Login[POST /auth/login with JSON]
+    Router --> Login
+    Login --> LoginHandler[Look up user and compare password]
+    LoginHandler --> UserRepository
+    LoginHandler --> SignJWT[Sign 24-hour JWT]
+    SignJWT --> LoginResponse[Return token]
 ```
 
-The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions: `POST /todos` inserts a Todo; `GET /todos` lists them; `GET /todos/:id` retrieves one; `PUT /todos/:id` updates supplied fields; and `DELETE /todos/:id` removes one. `POST /auth/register` binds an email and password, hashes the password with bcrypt, inserts the user, and returns the user without its password hash. Login and authenticated routes are not present yet.
+The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions. Registration hashes and stores the password. Login verifies the password against the stored bcrypt hash and returns an HS256 JWT that expires after 24 hours. The API does not yet validate that JWT on requests or protect Todo routes.
 
 ## Local configuration
 
-The project expects these environment variables. Keep the real `.env` file private and out of Git.
+The project expects these environment variables. Keep the real `.env` file private and out of Git. Use a long, random value for `JWT_SECRET`.
 
 ```dotenv
 # Replace placeholders locally. URL-encode reserved characters in the password.
 DATABASE_URL=postgres://USER:URL_ENCODED_PASSWORD@localhost:5432/DB_NAME?sslmode=disable
 PORT=3000
+JWT_SECRET=REPLACE_WITH_A_LONG_RANDOM_SECRET
 ```
 
 When a password is embedded in the URL, reserved URL characters must be percent-encoded. For example, encode `@` as `%40`. This applies because the password is part of a URL.
@@ -176,7 +186,8 @@ When a password is embedded in the URL, reserved URL characters must be percent-
 - HTTP 201 for successful Todo creation.
 - Configuration validation and error handling for `router.Run()`.
 - Graceful server shutdown, structured logging, and automated tests.
-- Email format validation, login, password verification, JWT creation and validation, and protected routes.
+- Email format validation and a stronger password policy.
+- JWT secret validation, JWT verification middleware, and protected Todo routes.
 
 The `internal/middleware` directory currently has no source files. Authentication and protected routes remain planned.
 
@@ -187,4 +198,4 @@ The `internal/middleware` directory currently has no source files. Authenticatio
 3. Inspect JSON returned by the Todo endpoints and validate blank or whitespace-only titles.
 4. Return HTTP 201 for successful Todo creation.
 5. Validate configuration, handle server errors, and add tests as each layer is introduced.
-6. Add login and password verification, then add token creation and protected routes.
+6. Validate `JWT_SECRET`, add JWT verification middleware, and protect Todo routes.
