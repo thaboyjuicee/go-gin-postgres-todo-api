@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration, and login; JWT validation middleware and protected routes remain to be built.
+This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration, login, and a JWT-protected test route. Todo routes are not protected yet.
 
 ## Current status
 
@@ -16,12 +16,13 @@ This document describes what is implemented in the Go, Gin, and PostgreSQL Todo 
 - `DELETE /todos/:id` calls PostgreSQL to remove the matching Todo. Its current not-found error handling needs correction; see the review notes below.
 - `POST /auth/register` validates a password, hashes it with bcrypt, inserts the new user, and returns the created user without its password hash.
 - `POST /auth/login` looks up a user by email, verifies the submitted password with bcrypt, and returns a signed JWT on success.
+- `GET /protected-test` uses JWT middleware to check a bearer token and returns the authenticated user ID from Gin's request context.
 
 ## Implemented code
 
 ### `cmd/api/main.go`
 
-This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, `POST /auth/register`, and `POST /auth/login`, and starts the HTTP server on the configured port.
+This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, `POST /auth/register`, `POST /auth/login`, and `GET /protected-test`, then starts the HTTP server on the configured port. The protected test route uses `middleware.AuthMiddleware(cfg)`; the Todo routes currently do not.
 
 The root handler returns JSON with a message, a success status, and `database: connected`. The database connection is checked during startup; the root handler does not query PostgreSQL for every request. The Todo handler receives the connection pool so it can access the database. `router.Run()` currently has its returned error ignored, so a server startup or runtime error is not handled by the application.
 
@@ -29,7 +30,7 @@ The root handler returns JSON with a message, a success status, and `database: c
 
 `Config` holds `DatabaseURL`, `Port`, and `JWTSecret`, read from the `DATABASE_URL`, `PORT`, and `JWT_SECRET` environment variables. `config.Load()` uses `godotenv.Load()` to load values from a local `.env` file. If loading `.env` fails, it logs a warning and continues with environment variables already set in the process.
 
-The function currently returns a config without checking whether settings are empty or valid. A missing or malformed database URL will fail later during connection setup. An empty or invalid port can prevent the server from starting correctly. A missing `JWT_SECRET` is not rejected, although login uses it to sign tokens.
+The function currently returns a config without checking whether settings are empty or valid. A missing or malformed database URL will fail later during connection setup. An empty or invalid port can prevent the server from starting correctly. A missing `JWT_SECRET` is not rejected, although login and middleware use it to sign and validate tokens.
 
 ### `internal/database/postgres.go`
 
@@ -73,7 +74,13 @@ The `models.User` struct represents a user record with a string UUID, email, pas
 
 `CreateUserHandler()` serves `POST /auth/register`. It binds a JSON email and password, rejects passwords shorter than six characters, hashes accepted passwords with bcrypt, and calls `repository.CreateUser()`. It returns HTTP 201 with the created user; the model excludes the password hash from JSON. It currently detects duplicate emails by searching the database error message and returns HTTP 400. Email format validation is not implemented.
 
-`LoginHandler()` serves `POST /auth/login`. It looks up the user by email and compares the submitted password with the stored bcrypt hash. It returns the same HTTP 401 response for an unknown email or incorrect password. On success, it signs an HS256 JWT containing `user_id`, `email`, and an expiration 24 hours in the future, then returns the token as JSON. The token is issued but is not yet validated by middleware on requests.
+`LoginHandler()` serves `POST /auth/login`. It looks up the user by email and compares the submitted password with the stored bcrypt hash. It returns the same HTTP 401 response for an unknown email or incorrect password. On success, it signs an HS256 JWT containing `user_id`, `email`, and an expiration 24 hours in the future, then returns the token as JSON.
+
+### `internal/middleware/auth_middleware.go`
+
+`AuthMiddleware()` requires an `Authorization` header in `Bearer <token>` form, parses the JWT using the configured secret, accepts only HS256 tokens, checks token validity, reads the `user_id` claim, and stores that ID in Gin's context before calling the next handler. Missing, malformed, invalid, or expired tokens receive HTTP 401 and the request is aborted. Currently, this middleware is applied only to `GET /protected-test`; Todo endpoints remain public. The middleware also performs a manual expiration check when `exp` is a numeric claim.
+
+`TestProtectedHandler()` reads `user_id` from Gin's context and returns it with a success message. It exists to demonstrate the middleware-to-handler flow.
 
 ### Database migrations
 
@@ -162,9 +169,14 @@ flowchart LR
     LoginHandler --> UserRepository
     LoginHandler --> SignJWT[Sign 24-hour JWT]
     SignJWT --> LoginResponse[Return token]
+    Client --> ProtectedTest[GET /protected-test with Bearer token]
+    Router --> ProtectedTest
+    ProtectedTest --> AuthMiddleware[Validate JWT]
+    AuthMiddleware --> ProtectedHandler[Read user_id from context]
+    ProtectedHandler --> ProtectedResponse[Return protected response]
 ```
 
-The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions. Registration hashes and stores the password. Login verifies the password against the stored bcrypt hash and returns an HS256 JWT that expires after 24 hours. The API does not yet validate that JWT on requests or protect Todo routes.
+The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions. Registration hashes and stores the password. Login verifies the password against the stored bcrypt hash and returns an HS256 JWT that expires after 24 hours. `GET /protected-test` validates a bearer token and demonstrates access to the user ID claim; Todo routes are not protected yet.
 
 ## Local configuration
 
@@ -187,9 +199,9 @@ When a password is embedded in the URL, reserved URL characters must be percent-
 - Configuration validation and error handling for `router.Run()`.
 - Graceful server shutdown, structured logging, and automated tests.
 - Email format validation and a stronger password policy.
-- JWT secret validation, JWT verification middleware, and protected Todo routes.
+- JWT secret validation and applying JWT middleware to the Todo routes that should require login.
 
-The `internal/middleware` directory currently has no source files. Authentication and protected routes remain planned.
+The middleware package currently contains JWT validation. The Todo routes still need a decision about which ones require authentication and then route-level middleware wiring.
 
 ## Suggested next steps
 
@@ -198,4 +210,4 @@ The `internal/middleware` directory currently has no source files. Authenticatio
 3. Inspect JSON returned by the Todo endpoints and validate blank or whitespace-only titles.
 4. Return HTTP 201 for successful Todo creation.
 5. Validate configuration, handle server errors, and add tests as each layer is introduced.
-6. Validate `JWT_SECRET`, add JWT verification middleware, and protect Todo routes.
+6. Validate `JWT_SECRET` and apply the existing JWT middleware to the appropriate Todo routes.
