@@ -7,19 +7,20 @@ This document describes what is implemented in the Go, Gin, and PostgreSQL Todo 
 ## Current status
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
-- It has a `GET /` status route, a `POST /todos` create route, a `GET /todos` list route, a `GET /todos/:id` detail route, a `PUT /todos/:id` update route, and a `DELETE /todos/:id` delete route.
+- It has a `GET /` status route, Todo create/list/detail/update/delete routes, and a `POST /auth/register` user registration route.
 - Migrations now use six-digit sequential versions: `000001` creates `todos`, and `000002` creates `users`.
 - At the latest database check, the migration CLI reported version `2`; both the `todos` and `users` tables existed in the `todo_api` database.
 - `POST /todos` accepts JSON, inserts a Todo row, and returns the inserted Todo.
 - `GET /todos` reads all Todo rows from PostgreSQL, ordered newest first, and returns them as JSON.
 - `GET /todos/:id` retrieves one Todo by ID; `PUT /todos/:id` updates its title and/or completion state.
 - `DELETE /todos/:id` calls PostgreSQL to remove the matching Todo. Its current not-found error handling needs correction; see the review notes below.
+- `POST /auth/register` validates a password, hashes it with bcrypt, inserts the new user, and returns the created user without its password hash.
 
 ## Implemented code
 
 ### `cmd/api/main.go`
 
-This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers `GET /`, `POST /todos`, `GET /todos`, `GET /todos/:id`, `PUT /todos/:id`, and `DELETE /todos/:id`, and starts the HTTP server on the configured port.
+This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, and `POST /auth/register`, and starts the HTTP server on the configured port.
 
 The root handler returns JSON with a message, a success status, and `database: connected`. The database connection is checked during startup; the root handler does not query PostgreSQL for every request. The Todo handler receives the connection pool so it can access the database. `router.Run()` currently has its returned error ignored, so a server startup or runtime error is not handled by the application.
 
@@ -35,7 +36,11 @@ The function currently returns a config without checking whether either setting 
 
 ### `internal/models/todo.go`
 
-The `models.Todo` struct represents a row from the `todos` table. It has fields for the ID, title, completion state, and creation and update timestamps. The struct tags are currently malformed: the intended JSON and database tags are combined inside one `json` tag. JSON output may therefore use Go field names such as `ID` instead of intended names such as `id`. The repository scans query results into fields explicitly, so it does not currently rely on database tags.
+The `models.Todo` struct represents a row from the `todos` table. It has fields for the ID, title, completion state, and creation and update timestamps. Its JSON tags control the response field names, and its separate database tags label the corresponding columns. The repository scans query results explicitly, so it does not currently rely on the database tags.
+
+### `internal/models/user.go`
+
+The `models.User` struct represents a user record with a string UUID, email, password hash, and timestamps. The timestamps use `time.Time`, matching PostgreSQL's timestamp columns. The password field has `json:"-"`, so it is omitted from JSON responses.
 
 ### `internal/repository/todo_repository.go`
 
@@ -49,6 +54,8 @@ The `models.Todo` struct represents a row from the `todos` table. It has fields 
 
 `repository.DeleteTodo()` runs a parameterized `DELETE` for the given ID. It checks `RowsAffected()` and returns an error if no row was deleted; otherwise it returns `nil`. It uses a five-second context timeout.
 
+`repository.CreateUser()` inserts an email and password hash into the `users` table, then scans the generated user ID and timestamps into the user model. `repository.GetUserByEmail()` retrieves a user, including the password hash, by email; it provides groundwork for login but no login handler calls it yet.
+
 ### `internal/handlers/todo_handler.go`
 
 `CreateTodoInput` defines the accepted JSON fields: a required title and an optional completion value. `CreateTodoHandler()` binds and validates the request body, calls the repository, returns HTTP 400 if binding or required-field validation fails, and returns HTTP 500 if the database insert fails. On success, it returns the Todo inside a `data` object with HTTP 200. HTTP 201 is the usual response for a successful resource creation and is a small improvement to make.
@@ -61,6 +68,10 @@ The `models.Todo` struct represents a row from the `todos` table. It has fields 
 
 `DeleteTodoHandler()` parses the path ID, calls the repository, and returns a success message after a successful delete. Its current error checks are incorrect: the handler compares an error string that does not match the string returned by `DeleteTodo()`, so a missing Todo becomes HTTP 500 instead of 404. Also, it does not return after sending HTTP 400 or HTTP 500, so it can continue and attempt another response. Compare errors with a typed/sentinel error or use `pgx.ErrNoRows`-style handling instead of matching message text.
 
+### `internal/handlers/user_handler.go`
+
+`CreateUserHandler()` serves `POST /auth/register`. It binds a JSON email and password, rejects passwords shorter than six characters, hashes accepted passwords with bcrypt, and calls `repository.CreateUser()`. It returns HTTP 201 with the created user; the model excludes the password hash from JSON. It currently detects duplicate emails by searching the database error message and returns HTTP 400. Email format validation and login are not implemented.
+
 ### Database migrations
 
 The project now uses sequential migration filenames instead of timestamp versions:
@@ -68,7 +79,7 @@ The project now uses sequential migration filenames instead of timestamp version
 - `migrations/000001_create_todos_api_table.up.sql` creates the `todos` table with an ID, title, completion flag, and creation and update timestamps. Its down migration drops `todos`.
 - `migrations/000002_create_users_api_table.up.sql` creates the `users` table with a UUID ID, unique email, password field, and timestamps. It also creates an index on email. Its down migration drops `users`.
 
-Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table is database groundwork only; registration, login, password hashing, and authentication routes are not implemented.
+Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table is used by registration. Login, password verification, token creation, and protected routes are not implemented.
 
 ### `scripts/migrate.ps1`
 
@@ -133,9 +144,18 @@ flowchart LR
     Database --> DeleteRepository
     DeleteRepository --> DeleteHandler
     DeleteHandler --> DeleteResponse[Return success or error]
+    Client --> Register[POST /auth/register with JSON]
+    Router --> Register
+    Register --> RegisterHandler[Validate email and password]
+    RegisterHandler --> Hash[Hash password with bcrypt]
+    Hash --> UserRepository[Insert user]
+    UserRepository --> UserDatabase[(PostgreSQL users table)]
+    UserDatabase --> UserRepository
+    UserRepository --> RegisterHandler
+    RegisterHandler --> RegisterResponse[Return user without password hash]
 ```
 
-The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. `POST /todos` binds JSON input, inserts a row through the repository, and returns the inserted Todo. `GET /todos` selects all rows through the repository and returns them, sorted newest first. `GET /todos/:id` parses the path ID, selects one row, and returns it or an error response. `PUT /todos/:id` accepts a partial update, retains omitted values from the existing Todo, updates the row, and returns it. `DELETE /todos/:id` deletes a row and returns a success message, though its error handling still needs correction.
+The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions: `POST /todos` inserts a Todo; `GET /todos` lists them; `GET /todos/:id` retrieves one; `PUT /todos/:id` updates supplied fields; and `DELETE /todos/:id` removes one. `POST /auth/register` binds an email and password, hashes the password with bcrypt, inserts the user, and returns the user without its password hash. Login and authenticated routes are not present yet.
 
 ## Local configuration
 
@@ -151,13 +171,12 @@ When a password is embedded in the URL, reserved URL characters must be percent-
 
 ## Not implemented yet
 
-- Correct, separate JSON and database tags on the Todo model.
 - Correct the error handling and missing `return` statements in the Get, Update, and Delete handlers.
 - Validation for whitespace-only titles and consistent API error responses.
 - HTTP 201 for successful Todo creation.
 - Configuration validation and error handling for `router.Run()`.
 - Graceful server shutdown, structured logging, and automated tests.
-- User registration, login, password hashing, JWTs, and protected routes.
+- Email format validation, login, password verification, JWT creation and validation, and protected routes.
 
 The `internal/middleware` directory currently has no source files. Authentication and protected routes remain planned.
 
@@ -165,7 +184,7 @@ The `internal/middleware` directory currently has no source files. Authenticatio
 
 1. Correct the Delete handler's not-found detection and return after error responses.
 2. Add the missing `return` statements in the Get and Update handlers.
-3. Correct the Todo struct tags and inspect JSON returned by the Todo endpoints.
-4. Return HTTP 201 for successful creation and validate blank or whitespace-only titles.
+3. Inspect JSON returned by the Todo endpoints and validate blank or whitespace-only titles.
+4. Return HTTP 201 for successful Todo creation.
 5. Validate configuration, handle server errors, and add tests as each layer is introduced.
-6. Add authentication after the Todo flow works end to end.
+6. Add login and password verification, then add token creation and protected routes.
