@@ -4,6 +4,9 @@
 
 This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration and login, and JWT-protected Todo routes scoped to the authenticated user.
 
+For the step-by-step build process, code explanations, setup, and API examples, see [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
+For explanations of Go syntax and how each source file works, see [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md).
+
 ## Current status
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
