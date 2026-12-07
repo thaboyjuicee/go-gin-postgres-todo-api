@@ -1,307 +1,158 @@
-# Go Todo REST API
+# Go Gin PostgreSQL Todo API
 
-A secure, full-stack REST API built with Go, Gin, PostgreSQL, and JWT authentication. This project demonstrates the implementation of a complete todo management system with user authentication, password hashing, and protected routes.
+A learning project: a REST API built with Go and Gin, PostgreSQL, bcrypt password hashing, and JWT authentication. Users can register, log in, and manage their own Todos through protected endpoints.
 
 ## Features
 
-- **User Authentication**: Secure registration and login with JWT tokens
-- **Password Security**: bcrypt hashing for secure password storage
-- **Protected Routes**: Middleware-based route protection
-- **User-Specific Todos**: Each user has their own private todo collection
-- **CRUD Operations**: Create, read, update, and delete todos
-- **Database Migrations**: Version-controlled database schema changes
-- **Hot Reloading**: Air integration for development
+- User registration with bcrypt password hashing.
+- Login that returns a 24-hour HS256 JWT.
+- JWT-protected Todo routes with user-specific database queries.
+- Todo create, list, retrieve, update, and delete operations.
+- Sequential SQL migrations for the database schema.
 
-## Prerequisites
+## Requirements
 
-Before you begin, ensure you have the following installed:
+- Go **1.27.3**, as declared in `go.mod`.
+- PostgreSQL.
+- The [`migrate` command-line tool](https://github.com/golang-migrate/migrate/blob/master/cmd/migrate/README.md).
+- PowerShell for the included migration helper. Other shells can call `migrate` directly.
+- [Air](https://github.com/air-verse/air) is optional and provides automatic rebuilds during development.
 
-- **Go** (v1.21 or higher)
-- **PostgreSQL** (v14 or higher)
-- **golang-migrate** - [Installation Guide](https://github.com/golang-migrate/migrate)
-- **Air** - [Installation Guide](https://github.com/air-verse/air)
+## Install Go modules and tools
 
-## Getting Started
+From the repository directory, download the dependencies recorded in `go.mod` and `go.sum`:
 
-### 1. Download/Clone the Repository
-
-### 2. Install Dependencies
-
-```bash
+```powershell
 go mod download
 ```
 
-### 3. Set Up PostgreSQL Database
+The module file is the dependency manifest; Go reads it to install the pinned versions and their transitive dependencies. The main packages are Gin (`github.com/gin-gonic/gin`), pgx (`github.com/jackc/pgx/v5`), godotenv (`github.com/joho/godotenv`), bcrypt (`golang.org/x/crypto`), and JWT (`github.com/golang-jwt/jwt`).
 
-Create a new database in PostgreSQL:
+Install the PostgreSQL migration CLI:
+
+```powershell
+go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+```
+
+Air is optional. Install it only if you want live reload:
+
+```powershell
+go install github.com/air-verse/air@latest
+```
+
+Ensure Go's binary directory is in your `PATH`. Check its location with `go env GOPATH`; on Windows it is commonly `%USERPROFILE%\go\bin`.
+
+## Configure PostgreSQL
+
+Create a PostgreSQL database named `todo_api`, for example by running this in `psql`:
 
 ```sql
 CREATE DATABASE todo_api;
 ```
 
-### 4. Configure Environment Variables
+Copy the safe template and edit the local file:
 
-Create a `.env` file in the root directory:
+```powershell
+Copy-Item .env.example .env
+```
 
-```env
-DATABASE_URL=postgres://username:password@localhost:5432/todo_api?sslmode=disable
+Example `.env` values:
+
+```dotenv
+DATABASE_URL=postgres://postgres:URL_ENCODED_PASSWORD@localhost:5432/todo_api?sslmode=disable
 PORT=3000
-JWT_SECRET=your-secure-jwt-secret-key
+JWT_SECRET=REPLACE_WITH_A_LONG_RANDOM_SECRET
 ```
 
-### 5. Run Database Migrations
+Replace all placeholders. URL-encode reserved characters in the password; for example, `@` becomes `%40`. Keep the real `.env` private and never commit it.
 
-Using the migrate CLI:
+## Apply migrations and start the API
 
-```bash
-migrate -path migrations -database "your_database_url" up
-```
-
-Or using the PowerShell script:
+Run from the repository directory because the PowerShell helper uses relative paths and loads `.env` there:
 
 ```powershell
 .\scripts\migrate.ps1 up
-```
-
-### 6. Start the Server
-
-```bash
 go run ./cmd/api
 ```
 
-Or with Air for hot reloading:
+The API listens at `http://localhost:3000` when `PORT=3000`. With Air installed, run `air` from the project directory for live reload.
 
-```bash
-air
+On macOS/Linux, export `DATABASE_URL` in your shell and apply migrations with `migrate -path migrations -database "$DATABASE_URL" up`.
+
+## API routes
+
+| Method | Path | Authentication | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/` | Public | Basic server status. |
+| `POST` | `/auth/register` | Public | Register with email and password. |
+| `POST` | `/auth/login` | Public | Verify credentials and receive a JWT. |
+| `POST` | `/todos` | Bearer JWT | Create a Todo for the logged-in user. |
+| `GET` | `/todos` | Bearer JWT | List the logged-in user's Todos. |
+| `GET` | `/todos/:id` | Bearer JWT | Retrieve one of the user's Todos. |
+| `PUT` | `/todos/:id` | Bearer JWT | Update the supplied `title` and/or `completed` field. |
+| `DELETE` | `/todos/:id` | Bearer JWT | Delete one of the user's Todos. |
+| `GET` | `/protected-test` | Bearer JWT | Demonstrate the authenticated user ID in handler context. |
+
+The current registration handler requires a password of at least six characters. Todo creation requires `title`; `completed` defaults to `false`. An update must include at least one of `title` or `completed`.
+
+## Example requests in PowerShell
+
+Register an account and log in. The login response contains the token used for protected routes:
+
+```powershell
+$body = @{ email = 'learner@example.com'; password = 'replace-this-password' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/auth/register' -ContentType 'application/json' -Body $body
+$login = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/auth/login' -ContentType 'application/json' -Body $body
+$token = $login.token
+$headers = @{ Authorization = "Bearer $token" }
 ```
 
-The API will be available at `http://localhost:3000`
+Create and list Todos:
 
-## Project Structure
-
-```
-Go-Gin-Postgres-Todo-REST-API/
-├── cmd/
-│   └── api/
-│       └── main.go              # Application entry point
-├── internal/
-│   ├── config/
-│   │   └── config.go            # Environment configuration
-│   ├── database/
-│   │   └── postgres.go          # Database connection
-│   ├── handlers/
-│   │   ├── todo_handler.go      # Todo route handlers
-│   │   └── user_handler.go      # Auth route handlers
-│   ├── middleware/
-│   │   └── auth_middleware.go   # JWT authentication middleware
-│   ├── models/
-│   │   ├── todo.go              # Todo model
-│   │   └── user.go              # User model
-│   └── repository/
-│       ├── todo_repository.go   # Todo database operations
-│       └── user_repository.go   # User database operations
-├── migrations/
-│   ├── 000001_create_todos_api_table.up.sql
-│   ├── 000001_create_todos_api_table.down.sql
-│   ├── 000002_create_users_api_table.up.sql
-│   ├── 000002_create_users_api_table.down.sql
-│   ├── 000003_add_user_id_to_todos_table.up.sql
-│   └── 000003_add_user_id_to_todos_table.down.sql
-├── scripts/
-│   └── migrate.ps1              # Migration helper script
-├── .air.toml                    # Air configuration
-├── .env                         # Environment variables (create this)
-├── go.mod                       # Go module definition
-└── go.sum                       # Go dependencies checksum
+```powershell
+$todo = @{ title = 'Learn Go APIs'; completed = $false } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/todos' -Headers $headers -ContentType 'application/json' -Body $todo
+Invoke-RestMethod -Method Get -Uri 'http://localhost:3000/todos' -Headers $headers
 ```
 
-## API Endpoints
+For update and delete requests, replace `1` with an ID returned by the API:
 
-### Public Routes
-
-| Method | Endpoint         | Description         |
-| ------ | ---------------- | ------------------- |
-| GET    | `/`              | Health check        |
-| POST   | `/auth/register` | Register a new user |
-| POST   | `/auth/login`    | Login and get token |
-
-### Protected Routes (Require JWT)
-
-| Method | Endpoint     | Description          |
-| ------ | ------------ | -------------------- |
-| POST   | `/todos`     | Create a new todo    |
-| GET    | `/todos`     | Get all user's todos |
-| GET    | `/todos/:id` | Get a specific todo  |
-| PUT    | `/todos/:id` | Update a todo        |
-| DELETE | `/todos/:id` | Delete a todo        |
-
-## Request-Response Flow
-
-```mermaid
-%%{init: {'themeVariables': {'edgeLabelBackground':'transparent', 'clusterBkg':'transparent'}}}%%
-
-flowchart TB
-    Client("🌐 CLIENT<br/>Postman / Browser<br/>HTTP + JSON")
-
-    subgraph GinFramework["⚡ GIN FRAMEWORK"]
-        Router("🔀 ROUTER<br/>Route Management")
-        Auth("🔐 AUTH MIDDLEWARE<br/>JWT Validation")
-    end
-
-    subgraph Routes["📍 ENDPOINTS"]
-        PublicRoutes("🔓 PUBLIC<br/>POST /auth/register<br/>POST /auth/login")
-        ProtectedRoutes("🔒 PROTECTED<br/>POST /todos<br/>GET /todos<br/>GET /todos/:id<br/>PUT /todos/:id<br/>DELETE /todos/:id<br/>User Context Required")
-    end
-
-
-   Handlers("⚙️ HANDLERS<br/>━━━━━━━━━━━━━━━━━━━━<br/>▼ REQUEST HANDLING ▼<br/>Parse Request<br/>Validate Input<br/>Business Logic Processing<br/>━━━━━━━━━━━━━━━━━━━━<br/>▼ RESPONSE HANDLING ▼<br/>Format Response<br/>Status Codes<br/>━━━━━━━━━━━━━━━━━━━━")
-
-Repository("📊 REPOSITORY<br/>━━━━━━━━━━━━━<br/>▼ REQUEST HANDLING ▼<br/>Execute SQL Queries<br/>━━━━━━━━━━━━━━━━━━━━<br/>▼ RESPONSE HANDLING ▼<br/>Return Data/Errors<br/>━━━━━━━━━━━━━")
-
-    subgraph Database["🗄️ POSTGRESQL"]
-        Users[("👤 USERS<br/>id: UUID<br/>email: unique<br/>password: bcrypt<br/>created_at: TIMESTAMP<br/>updated_at: TIMESTAMP")]
-        Todos[("📝 TODOS<br/>id: SERIAL<br/>title: VARCHAR(255)<br/>completed: BOOLEAN<br/>created_at: TIMESTAMP<br/>updated_at: TIMESTAMP<br/>user_id: UUID")]
-    end
-
-    %% REQUEST FLOW - with proper spacing
-    Client ===>|"1. HTTP Request"| Router
-    Router --->|"2. Route"| PublicRoutes
-    Router --->|"2. Check Auth"| Auth
-    Auth --->|"3. Authorized"| ProtectedRoutes
-
-    PublicRoutes ===>|"4. Process"| Handlers
-    ProtectedRoutes ===>|"4. Process"| Handlers
-
-    Handlers ===>|"5. Query"| Repository
-
-    Repository ===>|"6. SQL"| Users
-    Repository ===>|"6. SQL"| Todos
-
-    %% RESPONSE FLOW - with proper spacing
-    Users -.->|"7. Data/Error"| Repository
-    Todos -.->|"7. Data/Error"| Repository
-
-    Repository -.->|"8. Entity/Error"| Handlers
-
-    Handlers -.->|"9. JSON Response"| ProtectedRoutes
-    Handlers -.->|"9. JSON Response"| PublicRoutes
-
-    ProtectedRoutes -.->|"10. Pass Through"| Auth
-    PublicRoutes -.->|"10. Pass Through"| Router
-    Auth -.->|"11. Pass Through"| Router
-
-    Router -.->|"12. HTTP Response"| Client
-
-    %% Foreign Key Relationship
-    Users -.->|"Foreign Key"| Todos
-
-    style Client fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style Router fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style Auth fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style PublicRoutes fill:#0a0a0a,stroke:#90EE90,stroke-width:1px,color:#90EE90
-    style ProtectedRoutes fill:#0a0a0a,stroke:#FF6B6B,stroke-width:1px,color:#FF6B6B
-    style Handlers fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style Repository fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style Users fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style Todos fill:#412B6B,stroke:#5C3E94,stroke-width:1px,color:#FFD700
-    style GinFramework fill:#09122C,stroke:transparent,stroke-width:1px,color:#FFD700
-    style Routes fill:#09122C,stroke:transparent,stroke-width:1px,color:#FFD700
-    style Database fill:#09122C,stroke:transparent,stroke-width:1px,color:#FFD700
-
-    %% Link styling for blue borders on labels
-    linkStyle 0 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 1 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 2 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 3 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 4 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 5 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 6 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 7 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 8 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 9 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 10 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 11 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 12 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 13 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 14 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 15 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 16 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 17 stroke:#4169E1,stroke-width:1px,fill:none
-    linkStyle 18 stroke:#4169E1,stroke-width:1px,fill:none
+```powershell
+$update = @{ completed = $true } | ConvertTo-Json
+Invoke-RestMethod -Method Put -Uri 'http://localhost:3000/todos/1' -Headers $headers -ContentType 'application/json' -Body $update
+Invoke-RestMethod -Method Delete -Uri 'http://localhost:3000/todos/1' -Headers $headers
 ```
 
-## Testing with Postman
+## Database migrations
 
-### User Requests
+Migrations apply in order:
 
-| Request        | Method | URL                                    | Body                                                          |
-| -------------- | ------ | -------------------------------------- | ------------------------------------------------------------- |
-| User Register  | POST   | `http://localhost:3000/auth/register`  | `{"email": "user@example.com", "password": "securepassword"}` |
-| User Login     | POST   | `http://localhost:3000/auth/login`     | `{"email": "user@example.com", "password": "securepassword"}` |
-| Protected Test | GET    | `http://localhost:3000/protected-test` | -                                                             |
+1. `000001_create_todos_api_table` creates Todos.
+2. `000002_create_users_api_table` creates users.
+3. `000003_add_user_id_to_todos_table` links each Todo to its owner.
 
-### Todo Requests (Protected)
+Each migration has an `.up.sql` file and a matching `.down.sql` file. Rolling back can remove tables, columns, or data; review the down SQL before running `down`. The helper also supports `create` and `force`. `force` changes the recorded migration version without running SQL, so use it only when you understand the actual schema and migration history.
 
-| Request          | Method | URL                               | Body                                        |
-| ---------------- | ------ | --------------------------------- | ------------------------------------------- |
-| Create To Do     | POST   | `http://localhost:3000/todos`     | `{"title": "Learn Go", "completed": false}` |
-| Get All To Dos   | GET    | `http://localhost:3000/todos`     | -                                           |
-| Get Single To Do | GET    | `http://localhost:3000/todos/:id` | -                                           |
-| Update To Do     | PUT    | `http://localhost:3000/todos/:id` | `{"title": "Updated", "completed": true}`   |
-| Delete To Do     | DELETE | `http://localhost:3000/todos/:id` | -                                           |
-| Home Route       | GET    | `http://localhost:3000/`          | -                                           |
+## Project layout
 
-### Authorization Setup
-
-For protected routes, add the JWT token in Postman:
-
-1. Go to the **Authorization** tab
-2. Select **Bearer Token** from the dropdown
-3. Paste your token from the login response
-
-## Database Schema
-
-### Users Table
-
-```sql
-CREATE TABLE users (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    email VARCHAR(255) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
+```text
+cmd/api/                 Application entry point and routes
+internal/config/         Environment configuration
+internal/database/       PostgreSQL connection pool
+internal/handlers/       HTTP handlers
+internal/middleware/     JWT authentication middleware
+internal/models/         Todo and user structs
+internal/repository/     PostgreSQL queries
+migrations/              Sequential SQL migrations
+scripts/                 PowerShell migration helper
+PROJECT_GUIDE.md         Build stages and project explanation
+CODE_WALKTHROUGH.md      Beginner-oriented source walkthrough
+PROJECT_STATUS.md        Current implementation status
+REST-API-Request-Response-Flow.md  Request flow diagram
 ```
 
-### Todos Table
+## Current limitations
 
-```sql
-CREATE TABLE todos (
-    id SERIAL PRIMARY KEY,
-    title VARCHAR(255) NOT NULL,
-    completed BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE
-);
-```
+This is a learning project and has not been hardened for production use. Some Todo handler error paths need cleanup, configuration such as `JWT_SECRET` is not validated at startup, and the password policy is basic. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for review notes and [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md) for code explanations.
 
-## Technologies Used
-
-- **Go 1.21+**: Backend programming language
-- **Gin**: HTTP web framework
-- **PostgreSQL**: Relational database
-- **pgx/v5**: PostgreSQL driver and connection pool
-- **JWT**: JSON Web Tokens for authentication
-- **bcrypt**: Password hashing
-- **golang-migrate**: Database migrations
-- **Air**: Hot reloading for development
-- **godotenv**: Environment variable management
-
-## License
-
-This project is licensed under the MIT License.
-
----
-
-Happy Coding and Learning! 🙂
+There is no license file yet. Choose and add a license before presenting this repository as licensed for reuse.

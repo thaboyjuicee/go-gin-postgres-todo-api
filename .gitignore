@@ -1,0 +1,20 @@
+# Local credentials and secrets. Keep the safe template tracked.
+.env
+.env.*
+!.env.example
+
+# Generated build output, binaries, and profiles.
+/tmp/
+/build/
+/dist/
+*.exe
+*.test
+coverage.out
+*.prof
+
+# Local editor and operating-system files.
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
