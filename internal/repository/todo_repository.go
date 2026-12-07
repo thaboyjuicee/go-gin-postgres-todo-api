@@ -9,40 +9,50 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func CreateTodo(pool *pgxpool.Pool, title string, completed bool) (*models.Todo, error) {
+func CreateTodo(pool *pgxpool.Pool, title string, completed bool, userID string) (*models.Todo, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var query string = `
-			INSERT INTO todos (title, completed)
-			VALUES ($1, $2)
-			RETURNING id, title, completed, created_at, updated_at
-	
+			INSERT INTO todos (title, completed, user_id)
+			VALUES ($1, $2, $3)
+			RETURNING id, title, completed, created_at, updated_at, user_id
 	`
 
 	var todo models.Todo
-	var err error = pool.QueryRow(ctx, query, title, completed).Scan(&todo.ID, &todo.Title, &todo.Completed, &todo.CreatedAt, &todo.UpdatedAt)
+
+	var err error = pool.QueryRow(ctx, query, title, completed, userID).Scan(
+		&todo.ID,
+		&todo.Title,
+		&todo.Completed,
+		&todo.CreatedAt,
+		&todo.UpdatedAt,
+		&todo.UserID,
+	)
+
 	if err != nil {
 		return nil, err
 	}
+
 	return &todo, nil
 }
 
-func GetAllTodos(pool *pgxpool.Pool) ([]models.Todo, error) {
+func GetAllTodos(pool *pgxpool.Pool, userID string) ([]models.Todo, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var query string = `
-		SELECT id, title, completed, created_at, updated_at
+		SELECT id, title, completed, created_at, updated_at, user_id
 		FROM todos
+		WHERE user_id = $1
 		ORDER BY created_at DESC
 	`
 
-	var rows, err = pool.Query(ctx, query)
+	var rows, err = pool.Query(ctx, query, userID)
 
 	if err != nil {
 		return nil, err
@@ -54,12 +64,23 @@ func GetAllTodos(pool *pgxpool.Pool) ([]models.Todo, error) {
 
 	for rows.Next() {
 		var todo models.Todo
-		err = rows.Scan(&todo.ID, &todo.Title, &todo.Completed, &todo.CreatedAt, &todo.UpdatedAt)
+
+		err = rows.Scan(
+			&todo.ID,
+			&todo.Title,
+			&todo.Completed,
+			&todo.CreatedAt,
+			&todo.UpdatedAt,
+			&todo.UserID,
+		)
+
 		if err != nil {
 			return nil, err
 		}
+
 		todos = append(todos, todo)
 	}
+
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
@@ -67,27 +88,37 @@ func GetAllTodos(pool *pgxpool.Pool) ([]models.Todo, error) {
 	return todos, nil
 }
 
-func GetTodoByID(pool *pgxpool.Pool, id int) (*models.Todo, error) {
+func GetToDoByID(pool *pgxpool.Pool, id int, userID string) (*models.Todo, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var query string = `
-		SELECT id, title, completed, created_at, updated_at
+		SELECT id, title, completed, created_at, updated_at, user_id
 		FROM todos
-		WHERE id = $1
+		WHERE id = $1 AND user_id = $2
 	`
 
 	var todo models.Todo
-	var err error = pool.QueryRow(ctx, query, id).Scan(&todo.ID, &todo.Title, &todo.Completed, &todo.CreatedAt, &todo.UpdatedAt)
+
+	var err error = pool.QueryRow(ctx, query, id, userID).Scan(
+		&todo.ID,
+		&todo.Title,
+		&todo.Completed,
+		&todo.CreatedAt,
+		&todo.UpdatedAt,
+		&todo.UserID,
+	)
+
 	if err != nil {
 		return nil, err
 	}
+
 	return &todo, nil
 }
 
-func UpdateTodo(pool *pgxpool.Pool, id int, title string, completed bool) (*models.Todo, error) {
+func UpdateToDo(pool *pgxpool.Pool, id int, title string, completed bool, userID string) (*models.Todo, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -95,20 +126,30 @@ func UpdateTodo(pool *pgxpool.Pool, id int, title string, completed bool) (*mode
 
 	var query string = `
 		UPDATE todos
-		SET title = $1, completed = $2, updated_at = NOW()
-		WHERE id = $3
-		RETURNING id, title, completed, created_at, updated_at
+		SET title = $1, completed = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $3 AND user_id = $4
+		RETURNING id, title, completed, created_at, updated_at, user_id
 	`
 
 	var todo models.Todo
-	var err error = pool.QueryRow(ctx, query, title, completed, id).Scan(&todo.ID, &todo.Title, &todo.Completed, &todo.CreatedAt, &todo.UpdatedAt)
+
+	var err error = pool.QueryRow(ctx, query, title, completed, id, userID).Scan(
+		&todo.ID,
+		&todo.Title,
+		&todo.Completed,
+		&todo.CreatedAt,
+		&todo.UpdatedAt,
+		&todo.UserID,
+	)
+
 	if err != nil {
 		return nil, err
 	}
+
 	return &todo, nil
 }
 
-func DeleteTodo(pool *pgxpool.Pool, id int) error {
+func DeleteToDo(pool *pgxpool.Pool, id int, userID string) error {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -116,10 +157,11 @@ func DeleteTodo(pool *pgxpool.Pool, id int) error {
 
 	var query string = `
 		DELETE FROM todos
-		WHERE id = $1
+		WHERE id = $1 AND user_id = $2
 	`
 
-	commandTag, err := pool.Exec(ctx, query, id)
+	var commandTag, err = pool.Exec(ctx, query, id, userID)
+
 	if err != nil {
 		return err
 	}
@@ -127,5 +169,6 @@ func DeleteTodo(pool *pgxpool.Pool, id int) error {
 	if commandTag.RowsAffected() == 0 {
 		return fmt.Errorf("todo with id %d not found", id)
 	}
+
 	return nil
 }

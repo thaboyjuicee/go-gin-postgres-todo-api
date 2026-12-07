@@ -2,27 +2,28 @@
 
 ## Purpose
 
-This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration, login, and a JWT-protected test route. Todo routes are not protected yet.
+This document describes what is implemented in the Go, Gin, and PostgreSQL Todo API, how the current code works, and what remains to be built. The API supports Todo CRUD operations, user registration and login, and JWT-protected Todo routes scoped to the authenticated user.
 
 ## Current status
 
 - The API starts a Gin HTTP server after loading configuration and connecting to PostgreSQL.
 - It has a `GET /` status route, Todo create/list/detail/update/delete routes, and `POST /auth/register` and `POST /auth/login` authentication routes.
-- Migrations now use six-digit sequential versions: `000001` creates `todos`, and `000002` creates `users`.
-- At the latest database check, the migration CLI reported version `2`; both the `todos` and `users` tables existed in the `todo_api` database.
+- Migrations use six-digit sequential versions: `000001` creates `todos`, `000002` creates `users`, and `000003` adds the Todo owner relationship.
+- At the latest database check, the migration CLI reported version `3`; `todos.user_id` exists and the database contains two Todo rows.
 - `POST /todos` accepts JSON, inserts a Todo row, and returns the inserted Todo.
 - `GET /todos` reads all Todo rows from PostgreSQL, ordered newest first, and returns them as JSON.
 - `GET /todos/:id` retrieves one Todo by ID; `PUT /todos/:id` updates its title and/or completion state.
 - `DELETE /todos/:id` calls PostgreSQL to remove the matching Todo. Its current not-found error handling needs correction; see the review notes below.
 - `POST /auth/register` validates a password, hashes it with bcrypt, inserts the new user, and returns the created user without its password hash.
 - `POST /auth/login` looks up a user by email, verifies the submitted password with bcrypt, and returns a signed JWT on success.
-- `GET /protected-test` uses JWT middleware to check a bearer token and returns the authenticated user ID from Gin's request context.
+- All `/todos` routes are grouped behind JWT middleware. Todo queries include the authenticated user's ID so users only access their own Todos.
+- `GET /protected-test` remains as a demonstration of the middleware and request context.
 
 ## Implemented code
 
 ### `cmd/api/main.go`
 
-This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the root route, Todo routes, `POST /auth/register`, `POST /auth/login`, and `GET /protected-test`, then starts the HTTP server on the configured port. The protected test route uses `middleware.AuthMiddleware(cfg)`; the Todo routes currently do not.
+This is the program entry point. It loads settings with `config.Load()`, connects to PostgreSQL using `database.Connect()`, and closes the connection pool when the program exits. It creates a Gin router, disables trusted proxy settings, registers the public root, registration, and login routes, then creates a `/todos` route group with `middleware.AuthMiddleware(cfg)`. The create, list, detail, update, and delete routes are registered in that protected group. `GET /protected-test` also uses the middleware. The server then starts on the configured port.
 
 The root handler returns JSON with a message, a success status, and `database: connected`. The database connection is checked during startup; the root handler does not query PostgreSQL for every request. The Todo handler receives the connection pool so it can access the database. `router.Run()` currently has its returned error ignored, so a server startup or runtime error is not handled by the application.
 
@@ -38,7 +39,7 @@ The function currently returns a config without checking whether settings are em
 
 ### `internal/models/todo.go`
 
-The `models.Todo` struct represents a row from the `todos` table. It has fields for the ID, title, completion state, and creation and update timestamps. Its JSON tags control the response field names, and its separate database tags label the corresponding columns. The repository scans query results explicitly, so it does not currently rely on the database tags.
+The `models.Todo` struct represents a row from the `todos` table. It has fields for the ID, title, completion state, timestamps, and owning user's UUID. Its JSON tags control response field names, and its separate database tags label columns. The repository scans query results explicitly, so it does not currently rely on the database tags.
 
 ### `internal/models/user.go`
 
@@ -46,29 +47,29 @@ The `models.User` struct represents a user record with a string UUID, email, pas
 
 ### `internal/repository/todo_repository.go`
 
-`repository.CreateTodo()` takes a PostgreSQL connection pool, a title, and a completion state. It creates a context with a five-second timeout, runs a parameterized `INSERT`, and uses `RETURNING` to receive the new row's ID and timestamps along with the submitted values. It scans those values into a `models.Todo` and returns the populated Todo or the database error. Parameter placeholders (`$1`, `$2`) keep input values separate from the SQL text.
+`repository.CreateTodo()` takes a PostgreSQL connection pool, a title, a completion state, and the authenticated user's ID. It creates a context with a five-second timeout, runs a parameterized `INSERT`, and returns the created Todo including its owner ID. Parameter placeholders keep input values separate from the SQL text.
 
-`repository.GetAllTodos()` also uses a five-second context timeout. It selects the Todo columns, sorts by `created_at DESC` (newest first), scans each row into a `models.Todo`, and checks for errors while iterating through the result rows. It returns an empty slice when there are no records.
+`repository.GetAllTodos()` also uses a five-second context timeout. It selects only rows whose `user_id` matches the authenticated user, sorts by `created_at DESC` (newest first), scans each row into a `models.Todo`, and checks for errors while iterating through the result rows. It returns an empty slice when that user has no records.
 
-`repository.GetTodoByID()` uses a parameterized query to select one Todo by its ID. It scans the result into a `models.Todo`; if the ID does not exist, PostgreSQL's no-row result is returned to the handler for a 404 response.
+`repository.GetToDoByID()` selects a Todo by both its ID and owner ID, so one user cannot retrieve another user's Todo. If no matching row exists, PostgreSQL's no-row result is returned to the handler.
 
-`repository.UpdateTodo()` uses a parameterized `UPDATE` query to replace the title and completion value for the matching ID, sets `updated_at` to the current time, and returns the updated row. It uses a five-second context timeout.
+`repository.UpdateToDo()` uses a parameterized `UPDATE` query constrained by both Todo ID and owner ID. It replaces the title and completion value, updates `updated_at`, and returns the updated row.
 
-`repository.DeleteTodo()` runs a parameterized `DELETE` for the given ID. It checks `RowsAffected()` and returns an error if no row was deleted; otherwise it returns `nil`. It uses a five-second context timeout.
+`repository.DeleteToDo()` runs a parameterized `DELETE` constrained by Todo ID and owner ID. It checks `RowsAffected()` and returns an error if no Todo belonging to that user was deleted.
 
 `repository.CreateUser()` inserts an email and password hash into the `users` table, then scans the generated user ID and timestamps into the user model. `repository.GetUserByEmail()` retrieves a user, including the password hash, by email; it provides groundwork for login but no login handler calls it yet.
 
 ### `internal/handlers/todo_handler.go`
 
-`CreateTodoInput` defines the accepted JSON fields: a required title and an optional completion value. `CreateTodoHandler()` binds and validates the request body, calls the repository, returns HTTP 400 if binding or required-field validation fails, and returns HTTP 500 if the database insert fails. On success, it returns the Todo inside a `data` object with HTTP 200. HTTP 201 is the usual response for a successful resource creation and is a small improvement to make.
+`CreateTodoInput` defines the accepted JSON fields: a required title and an optional completion value. The Todo handlers read `user_id` from the Gin context set by JWT middleware and pass it to user-scoped repository functions. `CreateTodoHandler()` returns HTTP 400 for invalid JSON and HTTP 201 with the created Todo on success. **Review note:** after sending HTTP 500 for a database insert failure, it does not return, so it may continue and attempt a 201 response.
 
-`GetAllTodosHandler()` calls `repository.GetAllTodos()`. It returns HTTP 500 if the query fails; otherwise, it returns the Todo slice inside a `data` object with HTTP 200.
+`GetAllTodosHandler()` calls `repository.GetAllTodos()` with the authenticated user's ID. It returns HTTP 500 if the query fails; otherwise, it returns that user's Todo slice directly as JSON with HTTP 200.
 
-`GetTodoByIDHandler()` reads the `id` path parameter and converts it to an integer. A value that cannot be parsed returns HTTP 400. A missing row returns HTTP 404, while a successful lookup returns the Todo with HTTP 200. **Review note:** the unexpected database-error branch sends HTTP 500 but does not return afterward, so the handler may continue and attempt to send a second HTTP 200 response. Add a `return` after sending the 500 response.
+`GetToDoByIDHandler()` reads and parses the `id` path parameter, then retrieves a Todo only if it belongs to the authenticated user. It returns HTTP 400 for an unparsable ID, HTTP 404 when no owned Todo matches, and the Todo directly as JSON with HTTP 200. **Review note:** after sending HTTP 500 for an unexpected database error, it does not return before attempting an HTTP 200 response.
 
-`UpdateTodoInput` uses pointers for `title` and `completed` so the handler can distinguish an omitted field from an explicit value such as `completed: false`. `UpdateTodoHandler()` parses the path ID, binds JSON, requires at least one editable field, loads the existing Todo to preserve omitted fields, then calls the update repository function. It returns 404 for an unknown Todo and 200 with the updated Todo on success. **Review note:** after sending HTTP 400 for an invalid ID, it needs a `return` so it does not continue processing the request.
+`UpdateTodoInput` uses pointers for `title` and `completed` so the handler can distinguish an omitted field from an explicit value such as `completed: false`. `UpdateToDoHandler()` parses the path ID, binds JSON, requires at least one editable field, loads the existing Todo owned by the authenticated user to preserve omitted fields, then calls the update repository function. It returns the updated Todo directly as JSON with HTTP 200. **Review note:** after sending HTTP 400 for an invalid ID, it needs a `return` so it does not continue processing the request.
 
-`DeleteTodoHandler()` parses the path ID, calls the repository, and returns a success message after a successful delete. Its current error checks are incorrect: the handler compares an error string that does not match the string returned by `DeleteTodo()`, so a missing Todo becomes HTTP 500 instead of 404. Also, it does not return after sending HTTP 400 or HTTP 500, so it can continue and attempt another response. Compare errors with a typed/sentinel error or use `pgx.ErrNoRows`-style handling instead of matching message text.
+`DeleteToDoHandler()` parses the path ID and deletes only a Todo owned by the authenticated user. It returns a success message after deletion. The not-found check now matches the repository's error text, but matching error strings is brittle. **Review note:** it needs returns after sending HTTP 400 or HTTP 500 to avoid continuing and attempting another response.
 
 ### `internal/handlers/user_handler.go`
 
@@ -78,7 +79,7 @@ The `models.User` struct represents a user record with a string UUID, email, pas
 
 ### `internal/middleware/auth_middleware.go`
 
-`AuthMiddleware()` requires an `Authorization` header in `Bearer <token>` form, parses the JWT using the configured secret, accepts only HS256 tokens, checks token validity, reads the `user_id` claim, and stores that ID in Gin's context before calling the next handler. Missing, malformed, invalid, or expired tokens receive HTTP 401 and the request is aborted. Currently, this middleware is applied only to `GET /protected-test`; Todo endpoints remain public. The middleware also performs a manual expiration check when `exp` is a numeric claim.
+`AuthMiddleware()` requires an `Authorization` header in `Bearer <token>` form, parses the JWT using the configured secret, accepts only HS256 tokens, checks token validity, reads the `user_id` claim, and stores that ID in Gin's context before calling the next handler. Missing, malformed, invalid, or expired tokens receive HTTP 401 and the request is aborted. It is applied to the entire `/todos` route group and to `GET /protected-test`. The middleware also performs a manual expiration check when `exp` is a numeric claim.
 
 `TestProtectedHandler()` reads `user_id` from Gin's context and returns it with a success message. It exists to demonstrate the middleware-to-handler flow.
 
@@ -88,8 +89,9 @@ The project now uses sequential migration filenames instead of timestamp version
 
 - `migrations/000001_create_todos_api_table.up.sql` creates the `todos` table with an ID, title, completion flag, and creation and update timestamps. Its down migration drops `todos`.
 - `migrations/000002_create_users_api_table.up.sql` creates the `users` table with a UUID ID, unique email, password field, and timestamps. It also creates an index on email. Its down migration drops `users`.
+- `migrations/000003_add_user_id_to_todos_table.up.sql` adds a required `user_id` UUID to each Todo and a foreign key to `users(id)` with `ON DELETE CASCADE`. Its down migration removes the foreign key and column.
 
-Both migrations have been applied in the `todo_api` database, which reported migration version `2` at the last check. The users table supports registration and login.
+All three migrations have been applied in the `todo_api` database, which reported migration version `3` at the latest check. The database had the `user_id` column and two Todo rows.
 
 ### `scripts/migrate.ps1`
 
@@ -115,7 +117,8 @@ flowchart LR
     Router --> Root
     Root --> RootResponse[Return JSON status]
     Client --> Create[POST /todos with JSON]
-    Router --> Create
+    Router --> TodoAuth[JWT middleware for /todos]
+    TodoAuth --> Create
     Create --> Handler[Bind and validate input]
     Handler --> Repository[Insert Todo]
     Repository --> Database[(PostgreSQL todos table)]
@@ -123,7 +126,7 @@ flowchart LR
     Repository --> Handler
     Handler --> Created[Return Todo JSON]
     Client --> List[GET /todos]
-    Router --> List
+    TodoAuth --> List
     List --> ListHandler[Get all Todos]
     ListHandler --> ListRepository[Select Todo rows]
     ListRepository --> Database
@@ -131,7 +134,7 @@ flowchart LR
     ListRepository --> ListHandler
     ListHandler --> ListResponse[Return Todo list JSON]
     Client --> Detail[GET /todos/:id]
-    Router --> Detail
+    TodoAuth --> Detail
     Detail --> DetailHandler[Parse ID and get Todo]
     DetailHandler --> DetailRepository[Select Todo by ID]
     DetailRepository --> Database
@@ -139,7 +142,7 @@ flowchart LR
     DetailRepository --> DetailHandler
     DetailHandler --> DetailResponse[Return Todo or error]
     Client --> Update[PUT /todos/:id with JSON]
-    Router --> Update
+    TodoAuth --> Update
     Update --> UpdateHandler[Validate ID and partial input]
     UpdateHandler --> DetailRepository
     UpdateHandler --> UpdateRepository[Update Todo row]
@@ -147,7 +150,7 @@ flowchart LR
     Database --> UpdateRepository
     UpdateRepository --> UpdatedResponse[Return updated Todo]
     Client --> Delete[DELETE /todos/:id]
-    Router --> Delete
+    TodoAuth --> Delete
     Delete --> DeleteHandler[Parse ID and delete Todo]
     DeleteHandler --> DeleteRepository[Delete Todo row]
     DeleteRepository --> Database
@@ -176,7 +179,7 @@ flowchart LR
     ProtectedHandler --> ProtectedResponse[Return protected response]
 ```
 
-The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Todo requests call the corresponding repository functions. Registration hashes and stores the password. Login verifies the password against the stored bcrypt hash and returns an HS256 JWT that expires after 24 hours. `GET /protected-test` validates a bearer token and demonstrates access to the user ID claim; Todo routes are not protected yet.
+The application connects to PostgreSQL before starting the HTTP server. `GET /` returns status without querying the database. Requests to the `/todos` route group pass through JWT middleware, which places the authenticated user ID in the request context. Repository queries use that ID to limit Todo reads and changes to the owner's records. Registration hashes and stores the password. Login verifies the password against the stored bcrypt hash and returns an HS256 JWT that expires after 24 hours. `GET /protected-test` also demonstrates access to the user ID claim.
 
 ## Local configuration
 
@@ -193,21 +196,19 @@ When a password is embedded in the URL, reserved URL characters must be percent-
 
 ## Not implemented yet
 
-- Correct the error handling and missing `return` statements in the Get, Update, and Delete handlers.
+- Correct error handling and missing `return` statements in the Create, Get, Update, and Delete handlers.
 - Validation for whitespace-only titles and consistent API error responses.
-- HTTP 201 for successful Todo creation.
 - Configuration validation and error handling for `router.Run()`.
 - Graceful server shutdown, structured logging, and automated tests.
 - Email format validation and a stronger password policy.
-- JWT secret validation and applying JWT middleware to the Todo routes that should require login.
+- JWT secret validation and additional API hardening.
 
-The middleware package currently contains JWT validation. The Todo routes still need a decision about which ones require authentication and then route-level middleware wiring.
+The middleware package contains JWT validation and is already wired to the Todo route group.
 
 ## Suggested next steps
 
-1. Correct the Delete handler's not-found detection and return after error responses.
-2. Add the missing `return` statements in the Get and Update handlers.
+1. Add the missing `return` statements after errors in the Create, Get, Update, and Delete handlers.
+2. Replace Delete handler's string-based not-found detection with a typed error.
 3. Inspect JSON returned by the Todo endpoints and validate blank or whitespace-only titles.
-4. Return HTTP 201 for successful Todo creation.
-5. Validate configuration, handle server errors, and add tests as each layer is introduced.
-6. Validate `JWT_SECRET` and apply the existing JWT middleware to the appropriate Todo routes.
+4. Validate configuration, handle server errors, and add tests as each layer is introduced.
+5. Validate `JWT_SECRET` and continue hardening authentication and authorization.
